@@ -1,6 +1,22 @@
 export const DURATIONS = [8, 10, 12, 15] as const;
 export type Duration = (typeof DURATIONS)[number];
 export type Speaker = "ela" | "ele";
+export const LANGUAGES = ["pt", "en", "es"] as const;
+export type Language = (typeof LANGUAGES)[number];
+export const MODELS = ["generic", "veo", "sora", "kling", "seedance"] as const;
+export type ModelId = (typeof MODELS)[number];
+export const MODEL_NAMES: Record<ModelId, string> = {
+  generic: "Universal", veo: "Google Veo", sora: "OpenAI Sora", kling: "Kling", seedance: "Seedance"
+};
+export const SPOKEN_LANGUAGE: Record<Language,string> = {pt:"Brazilian Portuguese",en:"English",es:"Spanish"};
+export const MODEL_DIRECTION: Record<ModelId,string> = {
+  generic: "",
+  veo: "Prioritize an explicit camera composition, subject, action, setting and style. Describe spoken dialogue and sound as separate directions.",
+  sora: "Describe the shot as a coherent moment with clear temporal steps. Keep the visual continuity and physical interaction stable from start to finish.",
+  kling: "Prioritize a clear subject and motion, one plausible action, camera movement and stable environment. Keep product geometry and identity consistent during movement.",
+  seedance: "Use ordered visual and action beats with a clear camera direction. Preserve the visual reference and end pose for the next clip; no unexpected scene change.",
+};
+
 export const FORMATS = ["9:16", "16:9", "1:1"] as const;
 export const CAMERAS = ["selfie", "tripod", "pov"] as const;
 export type Format = (typeof FORMATS)[number];
@@ -29,6 +45,8 @@ export type Brief = {
   format: Format;
   camera: Camera;
   exactDialogue: boolean;
+  speechLanguage: Language;
+  model: ModelId;
 };
 
 export type Preset = {
@@ -116,6 +134,8 @@ export const defaultBrief: Brief = {
   format: "9:16",
   camera: "selfie",
   exactDialogue: false,
+  speechLanguage: "pt",
+  model: "generic",
   lines: ["", "", "", ""],
 };
 
@@ -155,6 +175,8 @@ export function normalizeBrief(value: unknown): Brief | null {
   result.format = FORMATS.includes(parsed.format as Format) ? parsed.format as Format : defaultBrief.format;
   result.camera = CAMERAS.includes(parsed.camera as Camera) ? parsed.camera as Camera : defaultBrief.camera;
   result.exactDialogue = parsed.exactDialogue === true;
+  result.speechLanguage = LANGUAGES.includes(parsed.speechLanguage as Language) ? parsed.speechLanguage as Language : "pt";
+  result.model = MODELS.includes(parsed.model as ModelId) ? parsed.model as ModelId : "generic";
   const storedLines = parsed.lines;
   if (Array.isArray(storedLines)) result.lines = [0, 1, 2, 3].map(i => typeof storedLines[i] === "string" ? storedLines[i] : "") as Brief["lines"];
   return result;
@@ -163,8 +185,9 @@ export function normalizeBrief(value: unknown): Brief | null {
 export function saveBrief(brief: Brief) {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(brief));
+    return true;
   } catch {
-    /* quota or private mode */
+    return false;
   }
 }
 
@@ -229,7 +252,8 @@ export type Refs = { person: boolean; product: boolean };
 
 export function buildVideoPrompt(brief: Brief, refs: Refs): string {
   const subject = brief.speaker === "ele" ? "He" : "She";
-  const product = brief.productName.trim() || (refs.product ? "the product shown in the reference" : "[NOME DO PRODUTO]");
+  const language = SPOKEN_LANGUAGE[brief.speechLanguage];
+  const product = brief.productName.trim() || (refs.product ? "the product shown in the reference" : "[PRODUCT NAME]");
   const details = brief.productDetails.trim();
   const benefit = brief.benefit.trim();
   const price = brief.price.trim();
@@ -252,7 +276,7 @@ export function buildVideoPrompt(brief: Brief, refs: Refs): string {
   const dialogue =
     beatLines.length > 0
       ? beatLines
-          .map((b) => `${fmt(b.start)}-${fmt(b.end)}s: ${b.action}: "${b.line}"`)
+          .map((b) => `${fmt(b.start)}-${fmt(b.end)}s: ${b.action}: ${brief.model === "veo" ? b.line : `"${b.line}"`}`)
           .join("\n")
       : "No dialogue requested. Use natural ambient sound only; do not invent speech.";
 
@@ -298,6 +322,7 @@ export function buildVideoPrompt(brief: Brief, refs: Refs): string {
     `Hyper-realistic ${brief.duration}-second ${brief.format} smartphone video. ${framing} Nobody performs for the camera: the person uses the product the way a real person would while talking.`,
     "",
     guide,
+    ...(brief.model !== "generic" ? ["", `MODEL-ORIENTED DIRECTION (${MODEL_NAMES[brief.model]}): ${MODEL_DIRECTION[brief.model]}`] : []),
     "",
     "CHARACTER:",
     personLock,
@@ -314,11 +339,11 @@ export function buildVideoPrompt(brief: Brief, refs: Refs): string {
     `Light: ${brief.light.trim() || "ordinary window light from one side"}.`,
     `Lived-in details that stay in frame: ${brief.clutter.trim() || "everyday clutter, not a set"}.`,
     "",
-    brief.exactDialogue ? "ACTION & DIALOGUE (Brazilian Portuguese — speak exactly as written):" : "SUGGESTED ACTION & DIALOGUE (Brazilian Portuguese — keep the meaning):",
+    brief.exactDialogue ? `ACTION & DIALOGUE (${language} — speak exactly as written):` : `SUGGESTED ACTION & DIALOGUE (${language} — keep the meaning):`,
     dialogue,
     "",
     "VOICE & DELIVERY:",
-    beatLines.length ? `${brief.accent.trim() || "Brazilian Portuguese, natural conversational accent"}. Spontaneous conversational delivery — not too fast and not stuck. Uneven natural rhythm, micro-pauses, soft breaths between phrases, small lip clicks. ${subject} sounds like a voice note to a close friend, not like a memorized script and not like an advertisement. ${brief.camera === "pov" ? "Natural off-camera narration." : "Accurate lip sync when the speaker is visible."} Finish the last sentence with a short hold. Do not cut off the final word.` : "No spoken dialogue; natural ambience only.",
+    beatLines.length ? `Speak in ${language}. Voice direction (use only compatible accent cues): ${brief.accent.trim() || "Natural conversational accent"}. Spontaneous conversational delivery — not too fast and not stuck. Uneven natural rhythm, micro-pauses, soft breaths between phrases, small lip clicks. ${subject} sounds like a voice note to a close friend, not like a memorized script and not like an advertisement. ${brief.camera === "pov" ? "Natural off-camera narration." : "Accurate lip sync when the speaker is visible."} Finish the last sentence with a short hold. Do not cut off the final word.` : "No spoken dialogue; natural ambience only.",
     "",
     "AUDIO MIX (real phone mic):",
     "One raw phone recording, built-in mic, no studio processing. Voice close to the mic with a slightly boxy compressed tone. Short room echo only (0.1-0.2s). Auto-gain pumping on louder words. Soft breaths, lip clicks, mild clipping on peaks. Ambience about 20 dB below the voice: steady room tone of this place, plus one distant household sound. Fabric rustle when the person or the product moves. No music, no denoising, no polish, no voice-over.",
